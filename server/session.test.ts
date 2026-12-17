@@ -1,19 +1,16 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Table } from '../table/table'
-import type { ServerMessage } from '../table/protocol'
-import type { Channel } from './channel'
-import { guestSession } from './guestSession'
-import { hostSession, type HostState } from './hostSession'
-import { guestKey, hostKey, type Session } from './session'
+import type { Channel } from '../src/net/channel'
+import { tokenKey, tableSession, type Session } from '../src/net/tableSession'
+import type { ServerMessage } from '../src/table/protocol'
+import { Table } from '../src/table/table'
+import { Room } from './room'
 
-class MemoryStorage implements Storage {
+class MemoryStorage {
   private data = new Map<string, string>()
-  get length() { return this.data.size }
-  clear() { this.data.clear() }
-  getItem(k: string) { return this.data.get(k) ?? null }
-  key(i: number) { return [...this.data.keys()][i] ?? null }
-  removeItem(k: string) { this.data.delete(k) }
-  setItem(k: string, v: string) { this.data.set(k, v) }
+  getItem = (k: string) => this.data.get(k) ?? null
+  removeItem = (k: string) => void this.data.delete(k)
+  setItem = (k: string, v: string) => void this.data.set(k, v)
 }
 
 /** Два связанных конца. cut() обрывает молча, как пропавший интернет */
@@ -40,58 +37,62 @@ function pair() {
   return { a: channel(x, y), b: channel(y, x), cut: () => (cut = true) }
 }
 
-/** Сеть из одного стола */
+/** Сервер с одним столом. room = null: сервер недоступен */
 class Net {
-  accept: ((c: Channel) => void) | null = null
-  state: ((s: HostState, m?: string) => void) | null = null
+  room: Room | null = null
   attempts = 0
   links: ReturnType<typeof pair>[] = []
-  listen = (onChannel: (c: Channel) => void, onState: (s: HostState, m?: string) => void) => {
-    this.accept = onChannel
-    this.state = onState
-    onState('online')
-    return () => {
-      this.accept = null
-      this.links.forEach((l) => l.b.close())
-    }
-  }
   connect = async () => {
     this.attempts++
-    if (!this.accept) throw new Error('нет стола')
+    if (!this.room) throw new Error('нет связи')
     const link = pair()
     this.links.push(link)
-    this.accept(link.b)
+    this.room.connect(link.b)
     return link.a
   }
+  last = () => this.links[this.links.length - 1]!
 }
 
 const flush = () => vi.advanceTimersByTimeAsync(0)
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
 let net: Net
-let hostStorage: Storage
 let sessions: Session[]
+let sweeper: ReturnType<typeof setInterval>
 
 beforeEach(() => {
   vi.useFakeTimers()
   net = new Net()
-  hostStorage = new MemoryStorage()
   sessions = []
+  sweeper = setInterval(() => net.room?.sweep(), 5_000)
 })
 afterEach(() => {
+  clearInterval(sweeper)
   sessions.forEach((s) => s.dispose())
   vi.useRealTimers()
 })
 
-const keep = <T extends Session>(s: T) => (sessions.push(s), s)
-const load = () => Table.restore(hostStorage.getItem(hostKey('abc'))!)
-function openTable() {
-  hostStorage.setItem(hostKey('abc'), Table.create('abc', 'Аня').serialize())
-  return keep(hostSession(load, net.listen, hostStorage))
+const open = (storage = new MemoryStorage()) => {
+  const s = tableSession('ABCDE', () => net.connect(), storage)
+  sessions.push(s)
+  return s
 }
-const openGuest = (storage: Storage = new MemoryStorage()) => keep(guestSession('abc', () => net.connect(), storage))
-async function joined(nick: string, storage?: Storage) {
-  const guest = openGuest(storage)
+const newRoom = () => {
+  const table = Table.create('ABCDE', 'Аня')
+  table.setConnected(table.host.id, false)
+  return new Room(table)
+}
+/** Создатель уже получил токен при создании стола */
+async function openTable() {
+  net.room ??= newRoom()
+  const storage = new MemoryStorage()
+  storage.setItem(tokenKey('ABCDE'), net.room.table.host.token)
+  const host = open(storage)
+  await flush()
+  return host
+}
+async function joined(nick: string, storage?: MemoryStorage) {
+  const guest = open(storage)
   guest.join(nick)
   await flush()
   return guest
@@ -99,8 +100,8 @@ async function joined(nick: string, storage?: Storage) {
 
 describe('игра по сети', () => {
   it('гость входит, создатель стартует, у каждого своя рука', async () => {
-    const host = openTable()
-    const guest = openGuest()
+    const host = await openTable()
+    const guest = open()
     expect(guest.status.value).toBe('need-nick')
     guest.join('Бек')
     await flush()
@@ -115,7 +116,7 @@ describe('игра по сети', () => {
   })
 
   it('ход гостя видят все', async () => {
-    const host = openTable()
+    const host = await openTable()
     const guests = [await joined('Бек'), await joined('Вика')]
     host.act({ type: 'start' })
     await flush()
@@ -127,7 +128,7 @@ describe('игра по сети', () => {
   })
 
   it('недопустимый ход: ошибка только отправителю и ненадолго', async () => {
-    const host = openTable()
+    const host = await openTable()
     const [bek, vika] = [await joined('Бек'), await joined('Вика')]
     bek.act({ type: 'start' })
     await flush()
@@ -139,13 +140,14 @@ describe('игра по сети', () => {
   })
 
   it('ошибку создателя видит только он', async () => {
-    const host = openTable()
+    const host = await openTable()
     host.act({ type: 'start' })
+    await flush()
     expect(host.error.value).toBe('Нужно хотя бы 2 игрока')
   })
 
   it('мусор и действие до входа отклоняются, игра цела', async () => {
-    const host = openTable()
+    const host = await openTable()
     const raw = await net.connect()
     const got: ServerMessage[] = []
     raw.onMessage((m) => got.push(m as ServerMessage))
@@ -159,7 +161,7 @@ describe('игра по сети', () => {
   })
 
   it('занятый ник: ошибка и новая попытка', async () => {
-    openTable()
+    await openTable()
     const guest = await joined('аня')
     expect([guest.status.value, guest.error.value]).toEqual(['need-nick', 'Такой ник уже занят'])
     guest.join('Бек')
@@ -168,19 +170,19 @@ describe('игра по сети', () => {
   })
 
   it('убранный игрок узнаёт об этом и не возвращается сам', async () => {
-    const host = openTable()
+    const host = await openTable()
     const guest = await joined('Бек')
     host.act({ type: 'kick', playerId: guest.view.value!.you })
     await wait(30_000)
     expect(guest.status.value).toBe('kicked')
     expect(host.view.value!.seats).toHaveLength(1)
-    expect(net.attempts).toBe(1)
+    expect(net.attempts).toBe(2)
   })
 })
 
 describe('возвращение', () => {
   it('гость обновил страницу: то же место и та же рука', async () => {
-    const host = openTable()
+    const host = await openTable()
     const storage = new MemoryStorage()
     const before = await joined('Бек', storage)
     host.act({ type: 'start' })
@@ -189,7 +191,7 @@ describe('возвращение', () => {
     before.dispose()
     await flush()
     expect(host.view.value!.seats[1]!.connected).toBe(false)
-    const after = openGuest(storage)
+    const after = open(storage)
     await flush()
     expect(after.status.value).toBe('online')
     expect(after.view.value!.hand).toEqual(hand)
@@ -197,77 +199,90 @@ describe('возвращение', () => {
   })
 
   it('незнакомый токен: просим ник', async () => {
-    openTable()
+    await openTable()
     const storage = new MemoryStorage()
-    storage.setItem(guestKey('abc'), 'старый')
-    const guest = openGuest(storage)
+    storage.setItem(tokenKey('ABCDE'), 'старый')
+    const guest = open(storage)
     await flush()
     expect(guest.status.value).toBe('need-nick')
-    expect(storage.getItem(guestKey('abc'))).toBeNull()
+    expect(storage.getItem(tokenKey('ABCDE'))).toBeNull()
   })
 
   it('вторая вкладка гостя вытесняет первую', async () => {
-    const host = openTable()
+    const host = await openTable()
     const storage = new MemoryStorage()
     const first = await joined('Бек', storage)
-    const second = openGuest(storage)
+    const second = open(storage)
     await wait(30_000)
     expect(first.status.value).toBe('replaced')
     expect(second.status.value).toBe('online')
     expect(host.view.value!.seats[1]!.connected).toBe(true)
-    expect(net.attempts).toBe(2)
+    expect(net.attempts).toBe(3)
   })
 
-  it('создатель обновил страницу посреди кона: всё на месте, гость вернулся сам', async () => {
-    const host = openTable()
+  it('создатель ушёл: остальные играют дальше', async () => {
+    const host = await openTable()
+    const [bek, vika] = [await joined('Бек'), await joined('Вика')]
+    host.act({ type: 'start' })
+    await flush()
+    host.dispose()
+    await flush()
+    expect(bek.view.value!.hostId).toBe(bek.view.value!.you)
+    expect([bek.status.value, vika.status.value, vika.view.value!.phase]).toEqual(['online', 'online', 'PLAYING'])
+  })
+
+  it('сервер перезапустился посреди партии: все вернулись к тем же картам', async () => {
+    const host = await openTable()
     const guest = await joined('Бек')
     host.act({ type: 'start' })
     await flush()
-    const attacker = [host, guest].find((s) => s.view.value!.you === s.view.value!.attackerId)!
-    attacker.act({ type: 'attack', card: attacker.view.value!.hand[0]! })
+    const before = [host.view.value!.hand, guest.view.value!.hand]
+    const saved = net.room!.table.serialize()
+    net.room = null
+    net.links.forEach((l) => l.b.close())
     await flush()
-    const [hostBefore, guestBefore] = [host.view.value, guest.view.value]
-    host.dispose()
-    await flush()
-    expect(guest.status.value).toBe('reconnecting')
-    expect(guest.view.value).toEqual(guestBefore)
-    const again = keep(hostSession(load, net.listen, hostStorage))
-    await wait(1_000)
-    expect(guest.status.value).toBe('online')
-    expect(again.view.value).toEqual(hostBefore)
-    expect(guest.view.value).toEqual(guestBefore)
+    expect([host.status.value, guest.status.value]).toEqual(['reconnecting', 'reconnecting'])
+    net.room = new Room(Table.restore(saved))
+    await wait(2_000)
+    expect([host.status.value, guest.status.value]).toEqual(['online', 'online'])
+    expect([host.view.value!.hand, guest.view.value!.hand]).toEqual(before)
   })
 
-  it('вторая вкладка создателя не трогает партию, пока стол занят', () => {
-    openTable()
-    const loadTable = vi.fn(load)
-    const second = keep(hostSession(loadTable, (_c, onState) => {
-      onState('unreachable', 'Стол уже открыт в другой вкладке')
-      return () => {}
-    }, hostStorage))
-    second.act({ type: 'start' })
-    expect(loadTable).not.toHaveBeenCalled()
-    expect([second.status.value, second.view.value, second.error.value])
-      .toEqual(['unreachable', null, 'Стол уже открыт в другой вкладке'])
+  it('стола нет: так и говорим и больше не пробуем', async () => {
+    const guest = open()
+    net.connect = async () => {
+      net.attempts++
+      const link = pair()
+      queueMicrotask(() => {
+        link.b.send({ type: 'error', code: 'TABLE_NOT_FOUND', message: '' })
+        link.b.close()
+      })
+      return link.a
+    }
+    guest.join('Бек')
+    await wait(30_000)
+    expect(guest.status.value).toBe('not-found')
+    expect(net.attempts).toBe(1)
   })
 })
 
 it('убранный, пока был не в сети, сам за стол не садится', async () => {
-  const host = openTable()
+  const host = await openTable()
   const guest = await joined('Бек')
-  const id = guest.view.value!.you
-  host.dispose()
+  const connect = net.connect
+  net.connect = async () => { throw new Error('нет сети') }
+  net.last().b.close()
   await flush()
-  const again = keep(hostSession(load, net.listen, hostStorage))
-  again.act({ type: 'kick', playerId: id })
-  await wait(5_000)
+  host.act({ type: 'kick', playerId: guest.view.value!.you })
+  net.connect = connect
+  await wait(10_000)
   expect(guest.status.value).toBe('need-nick')
-  expect(again.view.value!.seats).toHaveLength(1)
+  expect(host.view.value!.seats).toHaveLength(1)
 })
 
 describe('обрывы', () => {
   it('повторяет через 1, 2, 4, дальше 5 с и сдаётся на 15-й', async () => {
-    const guest = openGuest()
+    const guest = open()
     guest.join('Бек')
     await flush()
     const counts = [net.attempts]
@@ -284,20 +299,20 @@ describe('обрывы', () => {
   })
 
   it('после unreachable сам подключается, когда создатель вернулся', async () => {
-    const guest = openGuest()
+    const guest = open()
     guest.join('Бек')
     await wait(20_000)
     expect(guest.status.value).toBe('unreachable')
-    openTable()
+    await openTable()
     await wait(5_000)
     expect(guest.status.value).toBe('online')
   })
 
   it('retry пробует сразу', async () => {
-    const guest = openGuest()
+    const guest = open()
     guest.join('Бек')
     await wait(20_000)
-    openTable()
+    await openTable()
     guest.retry()
     expect(guest.status.value).toBe('connecting')
     await flush()
@@ -306,20 +321,21 @@ describe('обрывы', () => {
 
   it('зависшее подключение не мешает следующей попытке', async () => {
     let calls = 0
-    const guest = keep(guestSession('abc', () => (++calls === 1 ? new Promise(() => {}) : net.connect()), new MemoryStorage()))
-    openTable()
+    await openTable()
+    const guest = tableSession('ABCDE', () => (++calls === 1 ? new Promise<Channel>(() => {}) : net.connect()), new MemoryStorage())
+    sessions.push(guest)
     guest.join('Бек')
     await wait(12_000)
     expect(guest.status.value).toBe('online')
   })
 
   it('тишина 15 с считается обрывом с обеих сторон', async () => {
-    const host = openTable()
+    const host = await openTable()
     const guest = await joined('Бек')
     await wait(60_000)
     expect(guest.status.value).toBe('online')
     expect(host.view.value!.seats[1]!.connected).toBe(true)
-    net.links[0]!.cut()
+    net.last().cut()
     net.connect = async () => { throw new Error('нет сети') }
     await wait(21_000)
     expect(host.view.value!.seats[1]!.connected).toBe(false)
@@ -327,11 +343,41 @@ describe('обрывы', () => {
   })
 
   it('ход без связи: понятная ошибка', async () => {
-    const host = openTable()
+    await openTable()
     const guest = await joined('Бек')
-    host.dispose()
+    net.room = null
+    net.last().b.close()
     await flush()
     guest.act({ type: 'take' })
     expect(guest.error.value).toBe('Нет связи, подожди немного')
+  })
+
+  it('вернулся из другого приложения: ждать таймера не нужно', async () => {
+    await openTable()
+    const guest = await joined('Бек')
+    net.last().cut()
+    guest.wake()
+    await wait(2_500)
+    expect(guest.status.value).toBe('online')
+    expect(net.links).toHaveLength(3)
+  })
+
+  it('вернулся, а связь жива: ничего не рвём', async () => {
+    await openTable()
+    const guest = await joined('Бек')
+    guest.wake()
+    await wait(10_000)
+    expect(guest.status.value).toBe('online')
+    expect(net.links).toHaveLength(2)
+  })
+
+  it('вернулся во время паузы между попытками: пробуем сразу', async () => {
+    const guest = open()
+    guest.join('Бек')
+    await wait(20_000)
+    net.room = newRoom()
+    guest.wake()
+    await flush()
+    expect(guest.status.value).toBe('online')
   })
 })

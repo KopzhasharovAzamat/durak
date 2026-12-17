@@ -1,17 +1,50 @@
-import { ref, shallowRef } from 'vue'
-import type { ClientMessage, ServerMessage, TableView } from '../table/protocol'
+import { ref, shallowRef, type Ref } from 'vue'
+import type { Action, ClientMessage, ServerMessage, TableView } from '../table/protocol'
 import { PING_EVERY, SILENCE_LIMIT, type Channel } from './channel'
 import { flashError } from './flash'
-import { guestKey, type Session, type Status } from './session'
+
+export type Status =
+  | 'connecting'
+  | 'need-nick'
+  | 'online'
+  | 'reconnecting'
+  | 'unreachable'
+  | 'replaced'
+  | 'kicked'
+  | 'not-found'
+
+/** То, с чем работает интерфейс */
+export interface Session {
+  view: Ref<TableView | null>
+  /** Текст последней ошибки, сам исчезает через несколько секунд */
+  error: Ref<string | null>
+  status: Ref<Status>
+  join(nick: string): void
+  act(action: Action): void
+  retry(): void
+  /** Страница снова на экране: проверить связь сейчас, не дожидаясь таймеров */
+  wake(): void
+  dispose(): void
+}
+
+export const tokenKey = (tableId: string) => `durak:token:${tableId}`
+
+const FINAL = { KICKED: 'kicked', REPLACED: 'replaced', TABLE_NOT_FOUND: 'not-found' } as const
 
 const RETRY_DELAYS = [1_000, 2_000, 4_000, 5_000]
 /** Через сколько без связи честно сказать, что не получается */
 const GIVE_UP_AFTER = 15_000
 const ATTEMPT_TIMEOUT = 10_000
+/** Сколько ждать ответа после возвращения из другого приложения */
+const WAKE_TIMEOUT = 2_000
 
-/** Браузер гостя: показывает присланное состояние и сам восстанавливает связь */
-export function guestSession(tableId: string, connect: () => Promise<Channel>, storage: Storage): Session {
-  const key = guestKey(tableId)
+/** Место за столом: показывает присланное состояние и сам восстанавливает связь */
+export function tableSession(
+  tableId: string,
+  connect: () => Promise<Channel>,
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
+): Session {
+  const key = tokenKey(tableId)
   const view = shallowRef<TableView | null>(null)
   const status = ref<Status>('need-nick')
   const { error, show, stop: stopFlash } = flashError()
@@ -24,6 +57,7 @@ export function guestSession(tableId: string, connect: () => Promise<Channel>, s
   let attempt = 0
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let giveUpTimer: ReturnType<typeof setTimeout> | undefined
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined
 
   function begin(next: 'connecting' | 'reconnecting') {
     status.value = next
@@ -71,6 +105,7 @@ export function guestSession(tableId: string, connect: () => Promise<Channel>, s
     attempt++
     clearTimeout(retryTimer)
     clearTimeout(giveUpTimer)
+    clearTimeout(wakeTimer)
     const old = channel
     channel = null
     old?.close()
@@ -91,6 +126,7 @@ export function guestSession(tableId: string, connect: () => Promise<Channel>, s
 
   function receive(msg: ServerMessage | { type: 'pong' }) {
     lastSeen = Date.now()
+    clearTimeout(wakeTimer)
     switch (msg.type) {
       case 'joined':
         storage.setItem(key, msg.token)
@@ -111,12 +147,18 @@ export function guestSession(tableId: string, connect: () => Promise<Channel>, s
           view.value = null
           askNick()
         } else {
-          if (msg.code === 'KICKED') storage.removeItem(key)
+          if (msg.code !== 'REPLACED') storage.removeItem(key)
           hangUp()
-          status.value = msg.code === 'KICKED' ? 'kicked' : 'replaced'
+          status.value = FINAL[msg.code]
         }
         break
     }
+  }
+
+  function retry() {
+    hangUp()
+    if (storage.getItem(key) || nick !== undefined) begin(view.value ? 'reconnecting' : 'connecting')
+    else status.value = 'need-nick'
   }
 
   const heartbeat = setInterval(() => {
@@ -140,10 +182,13 @@ export function guestSession(tableId: string, connect: () => Promise<Channel>, s
       if (channel && status.value === 'online') channel.send(action)
       else show('Нет связи, подожди немного')
     },
-    retry() {
-      hangUp()
-      if (storage.getItem(key) || nick !== undefined) begin(view.value ? 'reconnecting' : 'connecting')
-      else status.value = 'need-nick'
+    retry,
+    wake() {
+      if (channel) {
+        channel.send({ type: 'ping' })
+        clearTimeout(wakeTimer)
+        wakeTimer = setTimeout(lost, WAKE_TIMEOUT)
+      } else if (['connecting', 'reconnecting', 'unreachable'].includes(status.value)) retry()
     },
     dispose() {
       hangUp()

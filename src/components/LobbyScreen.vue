@@ -8,15 +8,16 @@ const emit = defineEmits<{ act: [action: Action] }>()
 const isHost = computed(() => props.view.you === props.view.hostId)
 const link = location.href
 const copied = ref(false)
-const input = ref<HTMLInputElement>()
 
-async function copy() {
+async function share() {
   try {
-    await navigator.clipboard.writeText(link)
-    copied.value = true
+    if (navigator.share) await navigator.share({ title: 'Дурак', text: `Код стола: ${props.view.tableId}`, url: link })
+    else {
+      await navigator.clipboard.writeText(link)
+      copied.value = true
+    }
   } catch {
-    // Буфер обмена запрещён: выделяем ссылку, чтобы её скопировали вручную
-    input.value?.select()
+    // Передумали отправлять или буфер обмена запрещён: код всё равно на экране
   }
 }
 </script>
@@ -24,10 +25,10 @@ async function copy() {
 <template>
   <main class="panel">
     <h1>Стол собирается</h1>
-    <label for="link">Ссылка для друзей</label>
-    <div class="link">
-      <input id="link" ref="input" :value="link" readonly @focus="input?.select()" />
-      <button @click="copy">{{ copied ? 'Скопировано' : 'Скопировать' }}</button>
+    <div class="code">
+      <p>Код стола</p>
+      <strong>{{ view.tableId }}</strong>
+      <button @click="share">{{ copied ? 'Ссылка скопирована' : 'Отправить ссылку' }}</button>
     </div>
     <h2>За столом: {{ view.seats.length }} из 6</h2>
     <ul class="players">
@@ -45,10 +46,14 @@ async function copy() {
         </button>
       </li>
     </ul>
-    <template v-if="isHost">
-      <button class="primary" :disabled="view.seats.length < 2" @click="emit('act', { type: 'start' })">Начать</button>
-      <p class="note">Не закрывай эту вкладку: игра идёт через неё</p>
-    </template>
-    <p v-else>Ждём, когда {{ view.seats[0]?.nick }} начнёт игру</p>
+    <button
+      v-if="isHost"
+      class="primary"
+      :disabled="view.seats.length < 2"
+      @click="emit('act', { type: 'start' })"
+    >
+      Начать
+    </button>
+    <p v-else>Ждём, когда {{ view.seats.find((s) => s.id === view.hostId)?.nick }} начнёт игру</p>
   </main>
 </template>

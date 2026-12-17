@@ -1,24 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { guestSession } from '../net/guestSession'
-import { hostSession } from '../net/hostSession'
-import { connectToHost, listenAsHost } from '../net/peer'
-import { hostKey } from '../net/session'
+import { connectToTable } from '../net/server'
+import { tableSession } from '../net/tableSession'
 import { savedNick, saveNick } from '../nick'
-import { Table } from '../table/table'
 import GameScreen from './GameScreen.vue'
 import LobbyScreen from './LobbyScreen.vue'
 
 const props = defineProps<{ tableId: string }>()
 
-const isHost = localStorage.getItem(hostKey(props.tableId)) !== null
-const session = isHost
-  ? hostSession(
-      () => Table.restore(localStorage.getItem(hostKey(props.tableId))!),
-      listenAsHost(props.tableId),
-      localStorage,
-    )
-  : guestSession(props.tableId, connectToHost(props.tableId), localStorage)
+const session = tableSession(props.tableId, () => connectToTable(props.tableId), localStorage)
 const { view, status, error } = session
 
 const nick = ref(savedNick())
@@ -29,32 +19,33 @@ function join() {
 
 // Экран телефона не должен гаснуть посреди партии: вместе с ним пропадёт связь
 let lock: WakeLockSentinel | undefined
-async function keepAwake() {
+async function onVisible() {
   if (document.visibilityState !== 'visible') return
+  session.wake()
   lock = await navigator.wakeLock?.request('screen').catch(() => undefined)
 }
 const reloadIfRestored = (e: PageTransitionEvent) => e.persisted && location.reload()
 
 onMounted(() => {
-  void keepAwake()
-  document.addEventListener('visibilitychange', keepAwake)
-  // Закрываем связь сразу, чтобы после обновления страницы имя стола было свободно
+  void onVisible()
+  document.addEventListener('visibilitychange', onVisible)
+  window.addEventListener('online', session.wake)
   window.addEventListener('pagehide', session.dispose)
   window.addEventListener('pageshow', reloadIfRestored)
 })
 onBeforeUnmount(() => {
-  document.removeEventListener('visibilitychange', keepAwake)
+  document.removeEventListener('visibilitychange', onVisible)
+  window.removeEventListener('online', session.wake)
   window.removeEventListener('pagehide', session.dispose)
   window.removeEventListener('pageshow', reloadIfRestored)
   void lock?.release()
   session.dispose()
 })
-const reload = () => location.reload()
 </script>
 
 <template>
   <main v-if="status === 'need-nick'" class="panel">
-    <h1>Тебя зовут за стол</h1>
+    <h1>Стол {{ tableId }}</h1>
     <form @submit.prevent="join">
       <label for="nick">Твой ник</label>
       <input id="nick" v-model="nick" maxlength="20" autocomplete="off" autofocus />
@@ -73,17 +64,15 @@ const reload = () => location.reload()
   </main>
 
   <main v-else-if="status === 'unreachable'" class="panel">
-    <template v-if="isHost">
-      <h1>Стол не открылся</h1>
-      <p>Возможно, он уже открыт в другой вкладке. Если нет, проверь интернет.</p>
-      <button class="primary" @click="reload">Повторить</button>
-    </template>
-    <template v-else>
-      <h1>Не удалось подключиться к столу</h1>
-      <p>Проверь, что создатель держит вкладку открытой, и попробуй другую сеть или отключи VPN.</p>
-      <button class="primary" @click="session.retry()">Повторить</button>
-    </template>
-    <a href="#/">Создать новый стол</a>
+    <h1>Нет связи с сервером</h1>
+    <p>Проверь интернет. Место за столом сохранится, а подключимся мы сами, как только связь появится.</p>
+    <button class="primary" @click="session.retry()">Повторить</button>
+  </main>
+
+  <main v-else-if="status === 'not-found'" class="panel">
+    <h1>Стола {{ tableId }} нет</h1>
+    <p>Проверь код. Если за столом долго никого не было, он уже закрыт.</p>
+    <a href="#/">На главную</a>
   </main>
 
   <template v-else-if="view">

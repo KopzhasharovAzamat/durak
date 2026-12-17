@@ -8,7 +8,7 @@ export type ClientMessage = { type: 'join'; nick?: string; token?: string } | Ac
 export type ServerMessage =
   | { type: 'joined'; playerId: string; token: string }
   | { type: 'state'; view: TableView }
-  | { type: 'error'; code: 'NEED_NICK' | 'REJECTED' | 'REPLACED' | 'KICKED'; message: string }
+  | { type: 'error'; code: 'NEED_NICK' | 'REJECTED' | 'REPLACED' | 'KICKED' | 'TABLE_NOT_FOUND'; message: string }
 
 export interface Seat {
   id: string
@@ -68,15 +68,30 @@ export function parseClientMessage(x: unknown): ClientMessage | null {
   }
 }
 
-export function randomId(length: number): string {
-  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
+/** Без I, L, O, 0 и 1: их путают, когда диктуют или переписывают */
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+const CODE_LENGTH = 5
+
+export function randomId(length: number, alphabet = ID_ALPHABET): string {
+  const limit = 256 - (256 % alphabet.length)
   let id = ''
   while (id.length < length) {
     const [byte] = crypto.getRandomValues(new Uint8Array(1))
-    // 252 делится на 36: так все символы равновероятны
-    if (byte! < 252) id += alphabet[byte! % 36]
+    // Лишний хвост отбрасываем, чтобы все символы были равновероятны
+    if (byte! < limit) id += alphabet[byte! % alphabet.length]
   }
   return id
 }
 
-export const newTableId = () => randomId(10)
+export const newTableId = () => randomId(CODE_LENGTH, CODE_ALPHABET)
+
+const LOOKALIKES: Record<string, string> = {
+  А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', Р: 'P', С: 'C', Т: 'T', У: 'Y', Х: 'X',
+}
+
+/** Код, введённый человеком: другой регистр, пробелы, русская раскладка. null, если это не код */
+export function normalizeCode(raw: string): string | null {
+  const code = [...raw.toUpperCase().replace(/[\s-]/g, '')].map((c) => LOOKALIKES[c] ?? c).join('')
+  return code.length === CODE_LENGTH && [...code].every((c) => CODE_ALPHABET.includes(c)) ? code : null
+}

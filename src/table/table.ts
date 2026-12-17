@@ -13,7 +13,7 @@ export interface Player {
   connected: boolean
 }
 
-/** Стол целиком. Живёт только в браузере создателя */
+/** Стол целиком. Живёт только на сервере */
 export class Table {
   readonly id: string
   private players: Player[]
@@ -33,16 +33,16 @@ export class Table {
 
   static restore(json: string): Table {
     const { id, players, game } = JSON.parse(json) as { id: string; players: Player[]; game: GameState | null }
-    return new Table(id, players.map((p, i) => ({ ...p, connected: i === 0 })), game)
+    return new Table(id, players.map((p) => ({ ...p, connected: false })), game)
   }
 
   serialize(): string {
     return JSON.stringify({ id: this.id, players: this.players, game: this.game })
   }
 
-  /** Создатель всегда первый, убрать его нельзя */
+  /** Управляет столом создатель, а пока он не в сети, первый подключённый игрок */
   get host(): Player {
-    return this.players[0]!
+    return this.players.find((p) => p.connected) ?? this.players[0]!
   }
 
   private get playing(): boolean {

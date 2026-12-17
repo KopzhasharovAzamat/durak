@@ -1,0 +1,12 @@
+services:
+  durak:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Только с самого сервера: наружу игру отдаёт обратный прокси с HTTPS
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - durak-data:/app/data
+
+volumes:
+  durak-data:

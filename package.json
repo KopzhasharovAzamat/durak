@@ -5,16 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc -b && vite build",
-    "preview": "vite preview",
+    "dev:server": "vite build --ssr server/main.ts --outDir dist-server --logLevel warn && node dist-server/main.js",
+    "build": "vue-tsc -b && vite build && vite build --ssr server/main.ts --outDir dist-server",
+    "start": "node dist-server/main.js",
     "test": "vitest run"
   },
   "dependencies": {
-    "peerjs": "^1.5.5",
-    "vue": "^3.5.44"
+    "vue": "^3.5.44",
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-vue": "^6.0.10",
     "@vue/test-utils": "^2.5.1",
     "@vue/tsconfig": "^0.9.1",

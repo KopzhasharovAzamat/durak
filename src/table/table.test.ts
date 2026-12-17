@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { suitOf } from '../game/cards'
 import { IllegalMove } from '../game/game'
-import { newTableId, parseClientMessage } from './protocol'
+import { newTableId, normalizeCode, parseClientMessage } from './protocol'
 import { Table } from './table'
 
 let table: Table
@@ -113,6 +113,25 @@ describe('управление', () => {
   }
 })
 
+describe('создатель не в сети', () => {
+  it('права у первого подключённого, после возвращения снова у создателя', () => {
+    const creator = hostId()
+    const [bek, vika] = [table.join('Бек'), table.join('Вика')]
+    table.setConnected(creator, false)
+    expect(table.viewFor(vika.id).hostId).toBe(bek.id)
+    table.act(bek.id, { type: 'start' })
+    table.setConnected(creator, true)
+    expect(table.viewFor(vika.id).hostId).toBe(creator)
+    expect(() => table.act(bek.id, { type: 'stop' })).toThrow(IllegalMove)
+  })
+
+  it('никого нет в сети: создатель остаётся создателем', () => {
+    const creator = hostId()
+    table.setConnected(creator, false)
+    expect(table.host.id).toBe(creator)
+  })
+})
+
 describe('что видит игрок', () => {
   it('нет чужих карт и токенов', () => {
     const bek = table.join('Бек')
@@ -151,14 +170,14 @@ describe('что видит игрок', () => {
 })
 
 describe('сохранение', () => {
-  it('посреди кона восстанавливается то же самое, гости не в сети', () => {
+  it('посреди кона восстанавливается то же самое, все не в сети', () => {
     const bek = table.join('Бек')
     table.act(hostId(), { type: 'start' })
     const attacker = view().attackerId!
     table.act(attacker, { type: 'attack', card: table.viewFor(attacker).hand[0]! })
     const restored = Table.restore(table.serialize())
-    expect(restored.viewFor(hostId()).seats.map((s) => s.connected)).toEqual([true, false])
-    restored.setConnected(bek.id, true)
+    expect(restored.viewFor(hostId()).seats.map((s) => s.connected)).toEqual([false, false])
+    for (const id of [hostId(), bek.id]) restored.setConnected(id, true)
     for (const id of [hostId(), bek.id]) expect(restored.viewFor(id)).toEqual(table.viewFor(id))
     expect(restored.resume(bek.token)?.id).toBe(bek.id)
   })
@@ -180,8 +199,15 @@ describe('протокол', () => {
     expect(parseClientMessage(msg)).toBeNull()
   })
 
-  it('id стола: 10 символов, каждый раз новый', () => {
-    expect(newTableId()).toMatch(/^[a-z0-9]{10}$/)
+  it('код стола: 5 символов без похожих друг на друга, каждый раз новый', () => {
+    expect(newTableId()).toMatch(/^[A-HJKMNP-Z2-9]{5}$/)
     expect(newTableId()).not.toBe(newTableId())
+  })
+
+  it.each([
+    ['K7MX4', 'K7MX4'], [' k7m-x4 ', 'K7MX4'], ['К7МХ4', 'K7MX4'], ['авекр', 'ABEKP'],
+    ['K7MX', null], ['K7MX45', null], ['K7MX0', null], ['', null], ['../..', null],
+  ])('код «%s» понимается как %s', (raw, code) => {
+    expect(normalizeCode(raw)).toBe(code)
   })
 })
