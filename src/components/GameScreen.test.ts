@@ -76,9 +76,9 @@ describe('кнопки', () => {
 })
 
 it('ник с разметкой показан текстом', () => {
-  const w = screen({ seats: [seat('а', { nick: '<b>x</b>' }), seat('я')] })
-  expect(w.text()).toContain('<b>x</b>')
-  expect(w.find('b').exists()).toBe(false)
+  const w = screen({ seats: [seat('а', { nick: '<mark>x</mark>' }), seat('я')] })
+  expect(w.text()).toContain('<mark>x</mark>')
+  expect(w.find('mark').exists()).toBe(false)
 })
 
 it('карта из руки отправляет ход', async () => {

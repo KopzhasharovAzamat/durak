@@ -1,9 +1,18 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import type { Card } from '../game/cards'
-import { cardClick } from '../moves'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { suitOf, type Card } from '../game/cards'
+import { cardClick, isPlayable } from '../moves'
 import type { Action, TableView } from '../table/protocol'
+import { diffEvents, needsMe } from '../ui/events'
+import { animateChange, snapshot } from '../ui/flights'
+import CardBack from './CardBack.vue'
+import ConfettiRain from './ConfettiRain.vue'
+import JesterCap from './JesterCap.vue'
+import PlayerBadge from './PlayerBadge.vue'
 import PlayingCard from './PlayingCard.vue'
+import RulesText from './RulesText.vue'
+import SoundToggle from './SoundToggle.vue'
+import SuitMark from './SuitMark.vue'
 
 const props = defineProps<{ view: TableView }>()
 const emit = defineEmits<{ act: [action: Action] }>()
@@ -12,6 +21,14 @@ const CARDS_IN_ROW = 12
 /** После хода рука сдвигается, и второе нажатие подряд пришлось бы на соседнюю карту */
 const CLICK_PAUSE = 400
 let lastMoveAt = 0
+const SPEECH_TIME = 1_800
+const DECK_SIZE = 36
+
+const root = ref<HTMLElement>()
+/** Реплики над игроками: «Беру!», «Пас» */
+const speech = reactive(new Map<string, string>())
+const speechTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const celebrating = ref(false)
 const target = ref<Card | null>(null)
 const askTarget = ref(false)
 
@@ -32,6 +49,14 @@ const canPass = computed(
     (props.view.taking || !hasOpen.value),
 )
 
+const myTurn = computed(() => needsMe(props.view))
+const trump = computed(() => props.view.trumpCard && suitOf(props.view.trumpCard))
+const discardSize = computed(() => {
+  const { seats, deckSize, table } = props.view
+  const inHands = seats.reduce((sum, s) => sum + s.cardCount, 0)
+  return Math.max(0, DECK_SIZE - inHands - deckSize - table.reduce((sum, p) => sum + (p.defence ? 2 : 1), 0))
+})
+
 /** Соперники по кругу, начиная со следующего за мной */
 const opponents = computed(() => {
   const { seats, you } = props.view
@@ -46,6 +71,7 @@ const handRows = computed(() => {
   return Array.from({ length: count }, (_, i) => hand.slice(i * size, (i + 1) * size))
 })
 
+const placeOf = (id: string) => props.view.seats.findIndex((s) => s.id === id)
 const nickOf = (id: string | null) => props.view.seats.find((s) => s.id === id)?.nick ?? 'игрок, который ушёл'
 
 const headline = computed(() => {
@@ -72,6 +98,12 @@ function role(id: string): string {
   return ''
 }
 
+function say(seat: string, text: string) {
+  speech.set(seat, text)
+  clearTimeout(speechTimers.get(seat))
+  speechTimers.set(seat, setTimeout(() => speech.delete(seat), SPEECH_TIME))
+}
+
 function clickCard(card: Card) {
   if (!playing.value || Date.now() - lastMoveAt < CLICK_PAUSE) return
   const action = cardClick(props.view, card, target.value)
@@ -92,20 +124,61 @@ function clickTarget(card: Card) {
 
 watch(
   () => props.view,
-  (view) => {
+  async (view, prev) => {
     if (!view.table.some((pair) => pair.attack === target.value && !pair.defence)) target.value = null
     askTarget.value = false
+    for (const e of diffEvents(prev, view)) {
+      if (e.type === 'take') say(e.seat, 'Беру!')
+      else if (e.type === 'pass') say(e.seat, 'Пас')
+      else if (e.type === 'win') celebrating.value = true
+      else if (e.type === 'deal') celebrating.value = false
+    }
+    // Наблюдатель срабатывает до перерисовки: запоминаем, где карты лежали, и ведём их на новые места
+    if (!root.value) return
+    const before = snapshot(root.value)
+    await nextTick()
+    if (root.value) animateChange(root.value, before, prev, view)
   },
 )
+
+onMounted(() => {
+  const { view } = props
+  const freshDeal = view.table.length === 0 && !view.lastBout && view.seats.every((s) => s.cardCount === 6)
+  if (freshDeal && root.value) animateChange(root.value, new Map(), null, view)
+})
+onBeforeUnmount(() => speechTimers.forEach((timer) => clearTimeout(timer)))
 </script>
 
 <template>
-  <main class="game">
+  <main ref="root" class="game" :class="{ 'my-turn': myTurn }">
+    <header class="bar">
+      <span class="table-code">Стол {{ view.tableId }}</span>
+      <details class="menu">
+        <summary>Меню</summary>
+        <div>
+          <SoundToggle />
+          <button v-if="isHost && playing" class="plain" @click="stopGame">Завершить партию</button>
+          <details class="rules-fold">
+            <summary>Правила</summary>
+            <RulesText />
+          </details>
+          <a href="#/">Выйти в меню</a>
+        </div>
+      </details>
+    </header>
+
     <ul class="opponents">
-      <li v-for="s in opponents" :key="s.id" :class="{ active: role(s.id), offline: !s.connected }">
+      <li v-for="s in opponents" :key="s.id" :class="{ active: role(s.id), loser: !playing && s.id === view.loserId }">
+        <span class="face" :data-fly="`seat:${s.id}`">
+          <PlayerBadge :nick="s.nick" :place="placeOf(s.id)" :offline="!s.connected" />
+          <JesterCap v-if="!playing && s.id === view.loserId" />
+          <span class="count" role="img" :aria-label="s.out ? 'без карт' : `карт: ${s.cardCount}`">{{ s.cardCount }}</span>
+        </span>
         <span class="nick">{{ s.nick }}</span>
-        <span class="count">{{ s.out ? 'без карт' : `карт: ${s.cardCount}` }}</span>
-        <span class="role">{{ s.connected ? (s.passed ? 'пас' : role(s.id)) : 'не в сети' }}</span>
+        <span class="role">{{
+          !s.connected ? 'не в сети' : s.out ? 'без карт' : s.passed ? 'пас' : role(s.id)
+        }}</span>
+        <Transition name="speech"><span v-if="speech.get(s.id)" class="speech">{{ speech.get(s.id) }}</span></Transition>
         <button
           v-if="isHost && !playing"
           class="kick"
@@ -118,11 +191,23 @@ watch(
     </ul>
 
     <section class="felt">
-      <div v-if="view.trumpCard" class="deck">
-        <PlayingCard :card="view.trumpCard" :class="{ gone: view.deckSize === 0 }" />
-        <span>Козырь<br />{{ view.deckSize ? `В колоде: ${view.deckSize}` : 'Колода пуста' }}</span>
+      <div v-if="view.trumpCard && trump" class="piles">
+        <div class="deck" role="img" :aria-label="`Козырь ${view.trumpCard}, в колоде: ${view.deckSize}`">
+          <PlayingCard v-if="view.deckSize > 0" :card="view.trumpCard" class="trump" />
+          <SuitMark v-else :suit="trump" class="trump-mark" />
+          <span data-fly="deck" class="stack"><CardBack v-if="view.deckSize > 1" /></span>
+          <span v-if="view.deckSize > 0" class="pile-count">{{ view.deckSize }}</span>
+        </div>
+        <div class="discard" data-fly="discard" aria-hidden="true">
+          <CardBack v-for="n in Math.min(4, Math.ceil(discardSize / 4))" :key="n" :style="{ '--n': n }" />
+        </div>
       </div>
-      <div v-if="view.table.length === 0 && view.lastBout" class="last">
+
+      <div v-if="!playing" class="result">
+        <JesterCap v-if="view.loserId" />
+        <h1>{{ headline }}</h1>
+      </div>
+      <div v-else-if="view.table.length === 0 && view.lastBout" class="last">
         <p>Прошлый кон</p>
         <div class="pairs">
           <div v-for="pair in view.lastBout" :key="pair.attack" class="pair">
@@ -137,35 +222,52 @@ watch(
           v-for="pair in view.table"
           :key="pair.attack"
           class="pair"
-          :class="{ selected: pair.attack === target }"
+          :class="{
+            selected: pair.attack === target,
+            trumped: pair.defence && suitOf(pair.defence) === trump && suitOf(pair.attack) !== trump,
+          }"
           :data-target="pair.attack"
           @click="isDefender && !pair.defence && clickTarget(pair.attack)"
         >
-          <PlayingCard :card="pair.attack" />
-          <PlayingCard v-if="pair.defence" :card="pair.defence" class="defence" />
+          <PlayingCard :card="pair.attack" :data-fly="`card:${pair.attack}`" />
+          <PlayingCard v-if="pair.defence" :card="pair.defence" class="defence" :data-fly="`card:${pair.defence}`" />
         </component>
       </div>
     </section>
 
     <section class="controls">
-      <p class="headline" aria-live="polite">
+      <span class="me" :data-fly="`seat:${view.you}`">
+        <PlayerBadge v-if="me" :nick="me.nick" :place="placeOf(me.id)" />
+        <JesterCap v-if="!playing && view.loserId === view.you" />
+        <Transition name="speech"
+          ><span v-if="speech.get(view.you)" class="speech">{{ speech.get(view.you) }}</span></Transition
+        >
+      </span>
+      <p v-if="playing" class="headline" aria-live="polite">
         {{ askTarget ? 'Сначала выбери на столе, какую карту бить' : headline }}
+      </p>
+      <p v-else class="headline">
+        {{ isHost ? 'Сыграем ещё?' : `Ждём, когда ${nickOf(view.hostId)} начнёт новую` }}
       </p>
       <button v-if="canTake" class="primary" @click="emit('act', { type: 'take' })">Беру</button>
       <button v-if="canPass" class="primary" @click="emit('act', { type: 'pass' })">Пас</button>
-      <template v-if="isHost">
-        <button v-if="playing" class="quiet" @click="stopGame">Завершить партию</button>
-        <button v-else class="primary" @click="emit('act', { type: 'start' })">Ещё раз</button>
-      </template>
-      <span v-else-if="!playing">Ждём, когда {{ nickOf(view.hostId) }} начнёт новую</span>
+      <button v-if="isHost && !playing" class="primary" @click="emit('act', { type: 'start' })">Ещё раз</button>
     </section>
 
     <section class="hand" aria-label="Твои карты">
       <div v-for="(row, i) in handRows" :key="i" class="row">
-        <button v-for="card in row" :key="card" class="slot" :data-card="card" @click="clickCard(card)">
-          <PlayingCard :card="card" />
+        <button
+          v-for="card in row"
+          :key="card"
+          class="slot"
+          :class="{ ready: isPlayable(view, card, target) }"
+          :data-card="card"
+          @click="clickCard(card)"
+        >
+          <PlayingCard :card="card" :data-fly="`card:${card}`" />
         </button>
       </div>
     </section>
+    <ConfettiRain v-if="celebrating" @done="celebrating = false" />
   </main>
 </template>

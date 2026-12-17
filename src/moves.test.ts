@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest'
-import { cardClick } from './moves'
+import { describe, expect, it } from 'vitest'
+import { cardClick, isPlayable } from './moves'
 import { tableView } from './testView'
 
 const open = (...cards: string[]) => cards.map((attack) => ({ attack, defence: null }))
@@ -28,4 +28,35 @@ it('выбор уже битой карты не считается', () => {
 
 it('отбиваться нечего: хода нет', () => {
   expect(cardClick(tableView(), '7S', null)).toBeNull()
+})
+
+describe('какие карты можно сыграть', () => {
+  const can = (over: Parameters<typeof tableView>[0], target: string | null = null) => {
+    const view = tableView(over)
+    return view.hand.filter((c) => isPlayable(view, c, target))
+  }
+  const hand = ['7S', '9S', '9D', '6H']
+
+  it('атакующий начинает любой, остальные ждут', () => {
+    expect(can({ you: 'а', hand })).toEqual(hand)
+    expect(can({ you: 'в', hand })).toEqual([])
+    expect(can({ hand })).toEqual([])
+  })
+
+  it('подкидывают достоинства со стола', () => {
+    const table = [{ attack: '8S', defence: '9C' }]
+    expect(can({ you: 'в', hand, table })).toEqual(['9S', '9D'])
+    expect(can({ you: 'г', hand, table })).toEqual([])
+  })
+
+  it('отбиваются тем, что бьёт хотя бы одну карту или выбранную', () => {
+    const table = [{ attack: '8S', defence: null }, { attack: '8D', defence: null }]
+    expect(can({ hand, table })).toEqual(['9S', '9D', '6H'])
+    expect(can({ hand, table }, '8D')).toEqual(['9D', '6H'])
+    expect(can({ hand, table, taking: true })).toEqual([])
+  })
+
+  it('после конца партии ничего', () => {
+    expect(can({ phase: 'FINISHED', hand, attackerId: null, defenderId: null })).toEqual([])
+  })
 })

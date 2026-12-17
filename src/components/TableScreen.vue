@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { connectToTable } from '../net/server'
 import { tableSession } from '../net/tableSession'
-import { savedNick, saveNick } from '../nick'
+import { savedNick, saveNick, takePendingNick } from '../nick'
+import { diffEvents } from '../ui/events'
+import { playEvents } from '../ui/sound'
+import { useStagedView } from '../ui/stage'
 import GameScreen from './GameScreen.vue'
+import JesterCap from './JesterCap.vue'
 import LobbyScreen from './LobbyScreen.vue'
 
 const props = defineProps<{ tableId: string }>()
 
 const session = tableSession(props.tableId, () => connectToTable(props.tableId), localStorage)
-const { view, status, error } = session
+const { status, error } = session
+const view = useStagedView(session.view)
+watch(view, (next, prev) => next && playEvents(diffEvents(prev, next)), { flush: 'sync' })
+
+const pendingNick = takePendingNick()
+if (pendingNick && status.value === 'need-nick') session.join(pendingNick)
 
 const nick = ref(savedNick())
 function join() {
@@ -44,7 +53,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main v-if="status === 'need-nick'" class="panel">
+  <main v-if="status === 'need-nick'" class="home sheet-only">
     <h1>Стол {{ tableId }}</h1>
     <form @submit.prevent="join">
       <label for="nick">Твой ник</label>
@@ -53,23 +62,23 @@ onBeforeUnmount(() => {
     </form>
   </main>
 
-  <main v-else-if="status === 'kicked'" class="panel">
+  <main v-else-if="status === 'kicked'" class="home sheet-only">
     <h1>Тебя убрали из-за стола</h1>
     <a href="#/">На главную</a>
   </main>
 
-  <main v-else-if="status === 'replaced'" class="panel">
+  <main v-else-if="status === 'replaced'" class="home sheet-only">
     <h1>Стол открыт в другой вкладке</h1>
     <button class="primary" @click="session.retry()">Играть здесь</button>
   </main>
 
-  <main v-else-if="status === 'unreachable'" class="panel">
+  <main v-else-if="status === 'unreachable'" class="home sheet-only">
     <h1>Нет связи с сервером</h1>
     <p>Проверь интернет. Место за столом сохранится, а подключимся мы сами, как только связь появится.</p>
     <button class="primary" @click="session.retry()">Повторить</button>
   </main>
 
-  <main v-else-if="status === 'not-found'" class="panel">
+  <main v-else-if="status === 'not-found'" class="home sheet-only">
     <h1>Стола {{ tableId }} нет</h1>
     <p>Проверь код. Если за столом долго никого не было, он уже закрыт.</p>
     <a href="#/">На главную</a>
@@ -81,7 +90,7 @@ onBeforeUnmount(() => {
     <GameScreen v-else :view="view" @act="session.act" />
   </template>
 
-  <main v-else class="panel" role="status"><p>Подключаемся к столу…</p></main>
+  <main v-else class="home sheet-only" role="status"><JesterCap class="waiting" /><p>Подключаемся к столу…</p></main>
 
   <p v-if="error" class="toast" role="alert">{{ error }}</p>
 </template>
