@@ -8,7 +8,7 @@ function game(hands: Record<string, Card[]>, over: Partial<GameState> = {}): Gam
   return {
     players, hands, deck: [], trumpCard: '6H', table: [], discard: [],
     attacker: players[0]!, defender: players[1]!, taking: false, passed: [], out: [],
-    firstBout: false, over: false, loser: null, ...over,
+    firstBout: false, lastBout: null, over: false, loser: null, ...over,
   }
 }
 
@@ -269,6 +269,19 @@ describe('конец кона', () => {
     const s = play(game({ a: ['7S', 'AD'], b: ['9S', 'QC'], c: [], d: ['AS', '8D'] }, { out: ['c'] }),
       ['a', attack('7S')], ['b', take], ['a', pass], ['d', pass])
     expect([s.attacker, s.defender]).toEqual(['d', 'a'])
+  })
+})
+
+describe('прошлый кон', () => {
+  it('виден целиком, если закрылся сразу после последней карты', () => {
+    const s = play(game({ a: ['7S', '9D'], b: ['9S'], c: ['9C', 'AC'] }), ['a', attack('7S')], ['b', beat('7S', '9S')])
+    expect(s.table).toEqual([])
+    expect(s.lastBout).toEqual([{ attack: '7S', defence: '9S' }])
+  })
+
+  it('забывается с первой картой нового кона', () => {
+    const s = game({ a: ['7S', 'AD'], b: ['9S', 'QC'] }, { lastBout: [{ attack: '6S', defence: '8S' }] })
+    expect(applyMove(s, 'a', attack('7S')).lastBout).toBeNull()
   })
 })
 

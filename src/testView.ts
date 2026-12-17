@@ -9,5 +9,5 @@ export const tableView = (over: Partial<TableView> = {}): TableView => ({
   tableId: 'abc', phase: 'PLAYING', you: 'я', hostId: 'а',
   seats: [seat('а', { canThrow: true }), seat('я'), seat('в', { canThrow: true })],
   hand: ['7S', '9S', 'AH'], table: [], trumpCard: '6H', deckSize: 10,
-  attackerId: 'а', defenderId: 'я', taking: false, loserId: null, ...over,
+  attackerId: 'а', defenderId: 'я', taking: false, lastBout: null, loserId: null, ...over,
 })

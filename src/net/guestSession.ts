@@ -94,6 +94,8 @@ export function guestSession(tableId: string, connect: () => Promise<Channel>, s
     switch (msg.type) {
       case 'joined':
         storage.setItem(key, msg.token)
+        // Дальше нас узнают по токену. С ником игрок, которого убрали, сел бы обратно сам
+        nick = undefined
         break
       case 'state':
         clearTimeout(giveUpTimer)

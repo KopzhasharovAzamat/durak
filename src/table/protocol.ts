@@ -34,6 +34,7 @@ export interface TableView {
   attackerId: string | null
   defenderId: string | null
   taking: boolean
+  lastBout: TablePair[] | null
   loserId: string | null
 }
 

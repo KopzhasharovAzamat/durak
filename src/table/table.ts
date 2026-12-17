@@ -124,6 +124,7 @@ export class Table {
       attackerId: this.playing ? game!.attacker : null,
       defenderId: this.playing ? game!.defender : null,
       taking: game?.taking ?? false,
+      lastBout: game?.lastBout ?? null,
       loserId: game?.loser ?? null,
     }
   }

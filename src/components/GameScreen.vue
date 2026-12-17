@@ -9,6 +9,9 @@ const props = defineProps<{ view: TableView }>()
 const emit = defineEmits<{ act: [action: Action] }>()
 
 const CARDS_IN_ROW = 12
+/** После хода рука сдвигается, и второе нажатие подряд пришлось бы на соседнюю карту */
+const CLICK_PAUSE = 400
+let lastMoveAt = 0
 const target = ref<Card | null>(null)
 const askTarget = ref(false)
 
@@ -70,10 +73,16 @@ function role(id: string): string {
 }
 
 function clickCard(card: Card) {
-  if (!playing.value) return
+  if (!playing.value || Date.now() - lastMoveAt < CLICK_PAUSE) return
   const action = cardClick(props.view, card, target.value)
   askTarget.value = !action && hasOpen.value
-  if (action) emit('act', action)
+  if (!action) return
+  lastMoveAt = Date.now()
+  emit('act', action)
+}
+
+function stopGame() {
+  if (window.confirm('Завершить партию для всех? Вернуть её будет нельзя.')) emit('act', { type: 'stop' })
 }
 
 function clickTarget(card: Card) {
@@ -113,7 +122,16 @@ watch(
         <PlayingCard :card="view.trumpCard" :class="{ gone: view.deckSize === 0 }" />
         <span>Козырь<br />{{ view.deckSize ? `В колоде: ${view.deckSize}` : 'Колода пуста' }}</span>
       </div>
-      <div class="pairs">
+      <div v-if="view.table.length === 0 && view.lastBout" class="last">
+        <p>Прошлый кон</p>
+        <div class="pairs">
+          <div v-for="pair in view.lastBout" :key="pair.attack" class="pair">
+            <PlayingCard :card="pair.attack" />
+            <PlayingCard v-if="pair.defence" :card="pair.defence" class="defence" />
+          </div>
+        </div>
+      </div>
+      <div v-else class="pairs">
         <component
           :is="isDefender && !pair.defence && !view.taking ? 'button' : 'div'"
           v-for="pair in view.table"
@@ -136,7 +154,7 @@ watch(
       <button v-if="canTake" class="primary" @click="emit('act', { type: 'take' })">Беру</button>
       <button v-if="canPass" class="primary" @click="emit('act', { type: 'pass' })">Пас</button>
       <template v-if="isHost">
-        <button v-if="playing" class="quiet" @click="emit('act', { type: 'stop' })">Завершить партию</button>
+        <button v-if="playing" class="quiet" @click="stopGame">Завершить партию</button>
         <button v-else class="primary" @click="emit('act', { type: 'start' })">Ещё раз</button>
       </template>
       <span v-else-if="!playing">Ждём, когда {{ nickOf(view.hostId) }} начнёт новую</span>

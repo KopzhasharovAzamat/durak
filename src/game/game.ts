@@ -23,6 +23,8 @@ export interface GameState {
   passed: string[]
   out: string[]
   firstBout: boolean
+  /** Карты только что закрытого кона: иначе никто не увидит последнюю */
+  lastBout: TablePair[] | null
   over: boolean
   loser: string | null
 }
@@ -53,6 +55,7 @@ export function newGame(players: string[], deck: Card[]): GameState {
     passed: [],
     out: [],
     firstBout: true,
+    lastBout: null,
     over: false,
     loser: null,
   }
@@ -134,6 +137,7 @@ function attack(state: GameState, player: string, card: Card) {
   if (!hasRoom(state)) throw new IllegalMove('Больше подкинуть нельзя')
   removeFromHand(state, player, card)
   state.table.push({ attack: card, defence: null })
+  state.lastBout = null
   state.passed = []
 }
 
@@ -186,6 +190,7 @@ function settleBout(state: GameState) {
 
   drawCards(state, attacker, defender)
 
+  state.lastBout = state.table
   state.table = []
   state.taking = false
   state.passed = []

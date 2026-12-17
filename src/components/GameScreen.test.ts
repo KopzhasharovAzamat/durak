@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { seat, tableView } from '../testView'
 import type { TableView } from '../table/protocol'
 import GameScreen from './GameScreen.vue'
@@ -8,6 +8,41 @@ const screen = (over: Partial<TableView> = {}) => mount(GameScreen, { props: { v
 const button = (w: ReturnType<typeof screen>, text: string) => w.findAll('button').find((b) => b.text() === text)
 const open = [{ attack: '8S', defence: null }]
 const beaten = [{ attack: '8S', defence: '9S' }]
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+it('завершить партию можно только с подтверждением', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const w = screen({ you: 'а' })
+  await button(w, 'Завершить партию')!.trigger('click')
+  expect(w.emitted('act')).toBeUndefined()
+  confirm.mockReturnValue(true)
+  await button(w, 'Завершить партию')!.trigger('click')
+  expect(w.emitted('act')).toEqual([[{ type: 'stop' }]])
+})
+
+it('второе нажатие подряд не играет соседнюю карту', async () => {
+  vi.useFakeTimers()
+  const w = screen({ you: 'а', hand: ['7S', '9S'] })
+  await w.find('[data-card="7S"]').trigger('click')
+  await w.setProps({ view: tableView({ you: 'а', hand: ['9S'], table: [{ attack: '7S', defence: null }] }) })
+  vi.advanceTimersByTime(300)
+  await w.find('[data-card="9S"]').trigger('click')
+  expect(w.emitted('act')).toHaveLength(1)
+  vi.advanceTimersByTime(200)
+  await w.find('[data-card="9S"]').trigger('click')
+  expect(w.emitted('act')).toHaveLength(2)
+})
+
+it('при пустом столе показан прошлый кон', () => {
+  const lastBout = [{ attack: '8S', defence: 'KS' }]
+  expect(screen({ lastBout }).find('.last').findAll('.card')).toHaveLength(2)
+  expect(screen({ lastBout, table: open }).find('.last').exists()).toBe(false)
+  expect(screen().find('.last').exists()).toBe(false)
+})
 
 describe('кнопки', () => {
   it('«Беру» только отбивающемуся при небитой карте и до «беру»', async () => {

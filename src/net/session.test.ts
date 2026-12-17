@@ -252,6 +252,19 @@ describe('возвращение', () => {
   })
 })
 
+it('убранный, пока был не в сети, сам за стол не садится', async () => {
+  const host = openTable()
+  const guest = await joined('Бек')
+  const id = guest.view.value!.you
+  host.dispose()
+  await flush()
+  const again = keep(hostSession(load, net.listen, hostStorage))
+  again.act({ type: 'kick', playerId: id })
+  await wait(5_000)
+  expect(guest.status.value).toBe('need-nick')
+  expect(again.view.value!.seats).toHaveLength(1)
+})
+
 describe('обрывы', () => {
   it('повторяет через 1, 2, 4, дальше 5 с и сдаётся на 15-й', async () => {
     const guest = openGuest()

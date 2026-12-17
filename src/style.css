@@ -88,6 +88,10 @@ input {
 .pairs { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; }
 .pair { position: relative; min-height: 0; padding: 0 14px 22px 0; border: 0; border-radius: 8px; }
 .pair .defence { position: absolute; top: 22px; left: 14px; }
+.last { --card: 46px; opacity: 0.65; text-align: center; }
+.last p { margin-bottom: 0.5rem; }
+.last .corner { font-size: 0.8rem; }
+.last .pip { font-size: 1.2rem; }
 .pair.selected { outline: 3px solid var(--accent); }
 
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; min-height: 4.25rem; padding: 0.75rem; }
