@@ -1,12 +1,22 @@
 services:
   durak:
     build: .
+    image: durak:latest
+    container_name: durak
     restart: unless-stopped
     ports:
-      # Только с самого сервера: наружу игру отдаёт обратный прокси с HTTPS
+      # Только с самого сервера: наружу игру отдаёт туннель Cloudflare
       - "127.0.0.1:8090:8090"
     volumes:
+      # Столы переживают перезапуск и обновление
       - durak-data:/app/data
+    mem_limit: 256m
+    # Без ограничения журнал растёт бесконечно и однажды забьёт диск
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   durak-data:
