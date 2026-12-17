@@ -160,7 +160,7 @@ function pass(state: GameState, player: string) {
   if (state.table.length === 0) throw new IllegalMove('На столе ещё нет карт')
   if (!throwers(state).includes(player)) throw new IllegalMove('Пасуют только соседи отбивающегося')
   if (!state.taking && !allBeaten(state)) throw new IllegalMove('Ещё не всё побито')
-  if (state.passed.includes(player)) throw new IllegalMove('Ты уже спасовал')
+  if (state.passed.includes(player)) throw new IllegalMove('Пас уже принят')
   state.passed.push(player)
 }
 

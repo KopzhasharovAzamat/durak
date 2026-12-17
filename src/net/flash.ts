@@ -1,6 +1,6 @@
 import { ref, type Ref } from 'vue'
 
-const SHOW_FOR = 4_000
+const SHOW_FOR = 3_000
 
 /** Ошибка, которая сама исчезает. Повторная показывается заново полный срок */
 export function flashError(): { error: Ref<string | null>; show(message: string): void; stop(): void } {
