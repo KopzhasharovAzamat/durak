@@ -148,8 +148,12 @@ summary::-webkit-details-marker { display: none; }
 .pairs { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem; }
 .pair { position: relative; min-height: 0; padding: 0 16px 24px 0; border: 0; border-radius: 10px; background: transparent; }
 .pair .defence { position: absolute; top: 24px; left: 16px; rotate: 5deg; }
-button.pair .card { box-shadow: 0 0 0 2px #edb54877, 0 3px 8px #0006; }
-.pair.selected .card { box-shadow: 0 0 0 4px var(--gold), 0 3px 8px #0006; }
+.pair .card { transition: box-shadow 0.15s; }
+.pair.target .card { box-shadow: 0 0 0 3px #edb548aa, 0 3px 8px #0006; }
+.pair.chosen .card { box-shadow: 0 0 0 5px var(--gold), 0 0 26px 6px #edb548aa; }
+.felt { transition: border-color 0.15s; }
+.felt.can-drop { border-color: #a8742a; }
+.felt.drop-here { border-color: var(--gold); }
 .last { --card: 42px; opacity: 0.6; text-align: center; }
 .last p { margin-bottom: 0.5rem; }
 .result { display: grid; justify-items: center; gap: 0.75rem; text-align: center; }
@@ -165,13 +169,16 @@ button.pair .card { box-shadow: 0 0 0 2px #edb54877, 0 3px 8px #0006; }
 .hand { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 0.6rem; min-height: calc(var(--card) * 1.4 + 1.75rem); padding: 0.5rem 0.75rem calc(1rem + env(safe-area-inset-bottom)); }
 .row { display: flex; justify-content: center; }
 /* Ячейки сжимаются, а карты нет: так получается нахлёст ровно по ширине экрана */
-.slot { flex: 0 1 calc(var(--card) + 6px); min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; text-align: left; transition: translate 0.15s; }
+.slot { position: relative; flex: 0 1 calc(var(--card) + 6px); min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; text-align: left; transition: translate 0.2s; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .slot:last-child { flex: 0 0 var(--card); }
 .slot .card { filter: brightness(0.72); transition: filter 0.2s; }
 .game:not(.my-turn) .slot .card { filter: brightness(0.86); }
 .game .slot.ready .card { filter: none; }
 .slot.ready { translate: 0 -5px; }
 @media (hover: hover) { .slot.ready:hover { translate: 0 -14px; } }
+/* Карта под пальцем: без перехода, иначе она отстаёт */
+.slot.dragging { z-index: 15; transition: none; cursor: grabbing; }
+.game .slot.dragging .card { filter: none; box-shadow: 0 14px 28px #000a; }
 
 /* Карты */
 .card { position: relative; display: block; width: var(--card); aspect-ratio: 64 / 90; border-radius: calc(var(--card) * 0.11); background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px #0003, 0 2px 6px #0005; user-select: none; }

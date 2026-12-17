@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { seat, tableView } from '../testView'
 import type { TableView } from '../table/protocol'
 import GameScreen from './GameScreen.vue'
@@ -24,16 +25,16 @@ it('завершить партию можно только с подтверж�
   expect(w.emitted('act')).toEqual([[{ type: 'stop' }]])
 })
 
-it('второе нажатие подряд не играет соседнюю карту', async () => {
+it('второе нажатие клавиши подряд не играет соседнюю карту', async () => {
   vi.useFakeTimers()
-  const w = screen({ you: 'а', hand: ['7S', '9S'] })
+  const w = screen({ you: 'а', hand: ['7S', '7C'] })
   await w.find('[data-card="7S"]').trigger('click')
-  await w.setProps({ view: tableView({ you: 'а', hand: ['9S'], table: [{ attack: '7S', defence: null }] }) })
+  await w.setProps({ view: tableView({ you: 'а', hand: ['7C'], table: [{ attack: '7S', defence: null }] }) })
   vi.advanceTimersByTime(300)
-  await w.find('[data-card="9S"]').trigger('click')
+  await w.find('[data-card="7C"]').trigger('click')
   expect(w.emitted('act')).toHaveLength(1)
   vi.advanceTimersByTime(200)
-  await w.find('[data-card="9S"]').trigger('click')
+  await w.find('[data-card="7C"]').trigger('click')
   expect(w.emitted('act')).toHaveLength(2)
 })
 
@@ -81,18 +82,102 @@ it('ник с разметкой показан текстом', () => {
   expect(w.find('mark').exists()).toBe(false)
 })
 
-it('карта из руки отправляет ход', async () => {
-  const w = screen({ table: open })
-  await w.find('[data-card="9S"]').trigger('click')
-  expect(w.emitted('act')).toEqual([[{ type: 'beat', target: '8S', card: '9S' }]])
+describe('перетаскивание', () => {
+  // Стол сверху, под ним рука. Пары лежат на столе слева направо, карта 60×90
+  const PAIR_X: Record<string, number> = { '8S': 100, '8C': 200 }
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const target = (this as HTMLElement).dataset?.target
+      if (this.classList.contains('felt')) return new DOMRect(0, 0, 400, 300)
+      if (target) return new DOMRect(PAIR_X[target], 100, 60, 90)
+      if (this.closest('.slot')) return new DOMRect(100, 400, 60, 90)
+      return new DOMRect(0, 0, 0, 0)
+    })
+  })
+  const twoOpen = [...open, { attack: '8C', defence: null }]
+  const at = (clientX: number, clientY: number) => ({ pointerId: 1, pointerType: 'mouse', button: 0, clientX, clientY, detail: 1 })
+
+  async function fire(slot: { element: Element }, type: string, init: PointerEventInit) {
+    slot.element.dispatchEvent(new PointerEvent(type, { bubbles: true, ...init }))
+    await nextTick()
+  }
+
+  async function drag(w: ReturnType<typeof screen>, card: string, x: number, y: number, end = 'pointerup') {
+    const slot = w.find(`[data-card="${card}"]`)
+    await fire(slot, 'pointerdown', at(130, 445))
+    await fire(slot, 'pointermove', at(130, 400))
+    await fire(slot, 'pointermove', at(x, y))
+    await fire(slot, end, at(x, y))
+    if (end === 'pointerup') await fire(slot, 'click', at(x, y))
+  }
+
+  it('карта на столе: ход', async () => {
+    const w = screen({ you: 'а' })
+    await drag(w, '9S', 300, 250)
+    expect(w.emitted('act')).toEqual([[{ type: 'attack', card: '9S' }]])
+  })
+
+  it('отбивает ту карту, поверх которой отпустили', async () => {
+    const w = screen({ table: twoOpen, hand: ['AH'] })
+    await drag(w, 'AH', 235, 150)
+    expect(w.emitted('act')).toEqual([[{ type: 'beat', target: '8C', card: 'AH' }]])
+  })
+
+  it('между двумя подходящими хода нет, есть подсказка', async () => {
+    const w = screen({ table: twoOpen, hand: ['AH'] })
+    await drag(w, 'AH', 330, 250)
+    expect(w.emitted('act')).toBeUndefined()
+    expect(w.text()).toContain('Положи карту на ту')
+  })
+
+  it('не донёс до стола, отменил или просто нажал: хода нет', async () => {
+    const w = screen({ you: 'а' })
+    await drag(w, '9S', 130, 380)
+    await drag(w, '9S', 300, 150, 'pointercancel')
+    expect(w.emitted('act')).toBeUndefined()
+    expect(w.find('.dragging').exists()).toBe(false)
+    const slot = w.find('[data-card="9S"]')
+    await fire(slot, 'pointerdown', at(130, 445))
+    await fire(slot, 'pointerup', at(131, 446))
+    await fire(slot, 'click', at(131, 446))
+    expect(w.emitted('act')).toBeUndefined()
+    expect(w.text()).toContain('Перетащи карту')
+  })
+
+  it('второй палец не мешает первому', async () => {
+    const w = screen({ you: 'а' })
+    const slot = w.find('[data-card="9S"]')
+    await fire(slot, 'pointerdown', at(130, 445))
+    await fire(w.find('[data-card="7S"]'), 'pointerdown', { ...at(130, 445), pointerId: 2 })
+    await fire(slot, 'pointermove', at(200, 150))
+    await fire(slot, 'pointerup', at(200, 150))
+    expect(w.emitted('act')).toEqual([[{ type: 'attack', card: '9S' }]])
+  })
+
+  it('брошенная карта ждёт ответа на столе, а без ответа возвращается', async () => {
+    vi.useFakeTimers()
+    const w = screen({ you: 'а' })
+    await drag(w, '9S', 300, 150)
+    expect(w.find('.dragging').attributes('data-card')).toBe('9S')
+    await drag(w, '7S', 300, 150)
+    expect(w.emitted('act')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(w.find('.dragging').exists()).toBe(false)
+  })
+
+  it('если карты забрали из руки посреди движения, ничего не происходит', async () => {
+    const w = screen({ you: 'а' })
+    const slot = w.find('[data-card="9S"]')
+    await fire(slot, 'pointerdown', at(130, 445))
+    await fire(slot, 'pointermove', at(200, 150))
+    await w.setProps({ view: tableView({ you: 'а', hand: ['7S'] }) })
+    await drag(w, '7S', 300, 150)
+    expect(w.emitted('act')).toEqual([[{ type: 'attack', card: '7S' }]])
+  })
 })
 
-it('с двумя небитыми сначала выбирают, что бить', async () => {
-  const w = screen({ table: [...open, { attack: '8C', defence: null }] })
-  await w.find('[data-card="9S"]').trigger('click')
-  expect(w.emitted('act')).toBeUndefined()
-  expect(w.text()).toContain('Сначала выбери на столе')
-  await w.find('[data-target="8S"]').trigger('click')
+it('с клавиатуры карта играет сама', async () => {
+  const w = screen({ table: open })
   await w.find('[data-card="9S"]').trigger('click')
   expect(w.emitted('act')).toEqual([[{ type: 'beat', target: '8S', card: '9S' }]])
 })

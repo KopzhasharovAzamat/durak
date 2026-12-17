@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { suitOf, type Card } from '../game/cards'
-import { cardClick, isPlayable } from '../moves'
+import { dropCard, isPlayable, targetsFor } from '../moves'
 import type { Action, TableView } from '../table/protocol'
+import { mostCovered, useCardDrag } from '../ui/drag'
 import { diffEvents, needsMe } from '../ui/events'
 import { animateChange, snapshot } from '../ui/flights'
 import CardBack from './CardBack.vue'
@@ -19,7 +20,7 @@ const emit = defineEmits<{ act: [action: Action] }>()
 
 const CARDS_IN_ROW = 12
 /** После хода рука сдвигается, и второе нажатие подряд пришлось бы на соседнюю карту */
-const CLICK_PAUSE = 400
+const KEY_PAUSE = 400
 let lastMoveAt = 0
 const SPEECH_TIME = 1_800
 const DECK_SIZE = 36
@@ -29,8 +30,9 @@ const root = ref<HTMLElement>()
 const speech = reactive(new Map<string, string>())
 const speechTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const celebrating = ref(false)
-const target = ref<Card | null>(null)
-const askTarget = ref(false)
+/** Почему карта не сыграла */
+const hint = ref('')
+const hover = ref<{ felt: boolean; over: Card | null } | null>(null)
 
 const playing = computed(() => props.view.phase === 'PLAYING')
 const isHost = computed(() => props.view.you === props.view.hostId)
@@ -104,29 +106,63 @@ function say(seat: string, text: string) {
   speechTimers.set(seat, setTimeout(() => speech.delete(seat), SPEECH_TIME))
 }
 
-function clickCard(card: Card) {
-  if (!playing.value || Date.now() - lastMoveAt < CLICK_PAUSE) return
-  const action = cardClick(props.view, card, target.value)
-  askTarget.value = !action && hasOpen.value
-  if (!action) return
-  lastMoveAt = Date.now()
-  emit('act', action)
+/** Над столом ли карта и на какой небитой она лежит */
+function under(rect: DOMRect): { felt: boolean; over: Card | null } {
+  const felt = root.value?.querySelector('.felt')?.getBoundingClientRect()
+  const x = rect.x + rect.width / 2
+  const y = rect.y + rect.height / 2
+  if (!felt || x < felt.left || x > felt.right || y < felt.top || y > felt.bottom) return { felt: false, over: null }
+  const open = props.view.table.filter((pair) => !pair.defence).map((pair) => pair.attack)
+  const cards = [...root.value!.querySelectorAll<HTMLElement>('[data-target]')]
+    .filter((el) => open.includes(el.dataset.target!))
+    .map((el) => ({ card: el.dataset.target!, rect: el.getBoundingClientRect() }))
+  return { felt: true, over: mostCovered(rect, cards) }
+}
+
+function play(card: Card, over: Card | null): boolean {
+  const result = dropCard(props.view, card, over)
+  if ('hint' in result) {
+    hint.value = result.hint
+    return false
+  }
+  hint.value = ''
+  emit('act', result.action)
+  return true
+}
+
+const drag = useCardDrag({
+  move(_, rect) {
+    hint.value = ''
+    hover.value = under(rect)
+  },
+  drop(card, rect) {
+    const { felt, over } = under(rect)
+    hover.value = null
+    return felt && playing.value && play(card, over)
+  },
+  tap() {
+    if (playing.value) hint.value = 'Перетащи карту на стол'
+  },
+})
+const dragged = computed(() => (drag.state.held ? null : drag.state.card))
+/** Куда можно положить карту, которую сейчас ведут */
+const targets = computed(() => (dragged.value ? targetsFor(props.view, dragged.value) : []))
+const canDrop = computed(() => !!dragged.value && isPlayable(props.view, dragged.value))
+
+/** Нажатие без указателя (detail 0) приходит с клавиатуры: там перетащить нельзя */
+function pressCard(e: MouseEvent, card: Card) {
+  if (e.detail !== 0 || !playing.value || Date.now() - lastMoveAt < KEY_PAUSE) return
+  if (play(card, targetsFor(props.view, card)[0] ?? null)) lastMoveAt = Date.now()
 }
 
 function stopGame() {
   if (window.confirm('Завершить партию для всех? Вернуть её будет нельзя.')) emit('act', { type: 'stop' })
 }
 
-function clickTarget(card: Card) {
-  target.value = target.value === card ? null : card
-  askTarget.value = false
-}
-
 watch(
   () => props.view,
   async (view, prev) => {
-    if (!view.table.some((pair) => pair.attack === target.value && !pair.defence)) target.value = null
-    askTarget.value = false
+    hint.value = ''
     for (const e of diffEvents(prev, view)) {
       if (e.type === 'take') say(e.seat, 'Беру!')
       else if (e.type === 'pass') say(e.seat, 'Пас')
@@ -136,6 +172,7 @@ watch(
     // Наблюдатель срабатывает до перерисовки: запоминаем, где карты лежали, и ведём их на новые места
     if (!root.value) return
     const before = snapshot(root.value)
+    drag.keepOnly(view.hand)
     await nextTick()
     if (root.value) animateChange(root.value, before, prev, view)
   },
@@ -190,7 +227,7 @@ onBeforeUnmount(() => speechTimers.forEach((timer) => clearTimeout(timer)))
       </li>
     </ul>
 
-    <section class="felt">
+    <section class="felt" :class="{ 'can-drop': canDrop, 'drop-here': canDrop && hover?.felt }">
       <div v-if="view.trumpCard && trump" class="piles">
         <div class="deck" role="img" :aria-label="`Козырь ${view.trumpCard}, в колоде: ${view.deckSize}`">
           <PlayingCard v-if="view.deckSize > 0" :card="view.trumpCard" class="trump" />
@@ -217,21 +254,20 @@ onBeforeUnmount(() => speechTimers.forEach((timer) => clearTimeout(timer)))
         </div>
       </div>
       <div v-else class="pairs">
-        <component
-          :is="isDefender && !pair.defence && !view.taking ? 'button' : 'div'"
+        <div
           v-for="pair in view.table"
           :key="pair.attack"
           class="pair"
           :class="{
-            selected: pair.attack === target,
+            target: targets.includes(pair.attack),
+            chosen: targets.includes(pair.attack) && hover?.over === pair.attack,
             trumped: pair.defence && suitOf(pair.defence) === trump && suitOf(pair.attack) !== trump,
           }"
           :data-target="pair.attack"
-          @click="isDefender && !pair.defence && clickTarget(pair.attack)"
         >
           <PlayingCard :card="pair.attack" :data-fly="`card:${pair.attack}`" />
           <PlayingCard v-if="pair.defence" :card="pair.defence" class="defence" :data-fly="`card:${pair.defence}`" />
-        </component>
+        </div>
       </div>
     </section>
 
@@ -244,7 +280,7 @@ onBeforeUnmount(() => speechTimers.forEach((timer) => clearTimeout(timer)))
         >
       </span>
       <p v-if="playing" class="headline" aria-live="polite">
-        {{ askTarget ? 'Сначала выбери на столе, какую карту бить' : headline }}
+        {{ hint || headline }}
       </p>
       <p v-else class="headline">
         {{ isHost ? 'Сыграем ещё?' : `Ждём, когда ${nickOf(view.hostId)} начнёт новую` }}
@@ -260,9 +296,15 @@ onBeforeUnmount(() => speechTimers.forEach((timer) => clearTimeout(timer)))
           v-for="card in row"
           :key="card"
           class="slot"
-          :class="{ ready: isPlayable(view, card, target) }"
+          :class="{ ready: isPlayable(view, card), dragging: drag.state.card === card }"
+          :style="drag.state.card === card ? { translate: `${drag.state.x}px ${drag.state.y}px` } : undefined"
           :data-card="card"
-          @click="clickCard(card)"
+          @pointerdown="drag.down($event, card)"
+          @pointermove="drag.move"
+          @pointerup="drag.up"
+          @pointercancel="drag.cancel"
+          @lostpointercapture="drag.cancel"
+          @click="pressCard($event, card)"
         >
           <PlayingCard :card="card" :data-fly="`card:${card}`" />
         </button>
